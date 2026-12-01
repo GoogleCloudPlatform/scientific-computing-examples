@@ -1,1 +1,0 @@
-"""Rocket nozzle OpenFOAM package."""
