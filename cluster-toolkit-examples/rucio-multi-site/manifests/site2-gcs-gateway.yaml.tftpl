@@ -1,0 +1,156 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+# Keyless Site 2 GCS Gateway:
+# Uses GKE Workload Identity (Project 1 GSA with cross-project roles/storage.objectUser
+# on Project 2's bucket; zero static SA keys or HMAC keys) to expose Site 2's GCS bucket
+# over cluster-internal HTTPS WebDAV (davs://) for Rucio clients, daemons, and FTS3.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: site2-gcs-gateway
+  namespace: ${namespace}
+  annotations:
+    iam.gke.io/gcp-service-account: "${site2_sa_email}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: site2-gcs-gateway
+  namespace: ${namespace}
+  labels:
+    app: site2-gcs
+    rucio-site: site2-gcs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: site2-gcs
+  template:
+    metadata:
+      labels:
+        app: site2-gcs
+        rucio-site: site2-gcs
+    spec:
+      serviceAccountName: site2-gcs-gateway
+      containers:
+        - name: rclone-webdav
+          image: rclone/rclone:1.68.2
+          imagePullPolicy: IfNotPresent
+          args:
+            - serve
+            - webdav
+            - "gcs:${site2_gcs_bucket}"
+            - --addr
+            - ":8443"
+            - --cert
+            - /etc/grid-security/tls.crt
+            - --key
+            - /etc/grid-security/tls.key
+            - --vfs-cache-mode
+            - writes
+            - --cache-dir
+            - /tmp/rclone-cache
+            - --dir-cache-time
+            - 5s
+            - --log-level
+            - INFO
+          env:
+            - name: RCLONE_CONFIG_GCS_TYPE
+              value: "google cloud storage"
+            - name: RCLONE_CONFIG_GCS_ENV_AUTH
+              value: "true"
+            - name: RCLONE_CONFIG_GCS_BUCKET_POLICY_ONLY
+              value: "true"
+            - name: RCLONE_CONFIG_GCS_NO_CHECK_BUCKET
+              value: "true"
+          ports:
+            - name: webdav-https
+              containerPort: 8443
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+              ephemeral-storage: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+              ephemeral-storage: "${site2_gateway_cache_size}"
+          volumeMounts:
+            - name: hostcert-site2
+              mountPath: /etc/grid-security
+              readOnly: true
+            - name: rclone-cache
+              mountPath: /tmp/rclone-cache
+      volumes:
+        - name: hostcert-site2
+          secret:
+            secretName: hostcert-site2
+            defaultMode: 0600
+        - name: rclone-cache
+          emptyDir:
+            sizeLimit: "${site2_gateway_cache_size}"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: site2-gcs
+  namespace: ${namespace}
+  labels:
+    app: site2-gcs
+    rucio-site: site2-gcs
+spec:
+  type: ClusterIP
+  ports:
+    - name: webdav-https
+      port: 8443
+      targetPort: 8443
+      protocol: TCP
+  selector:
+    app: site2-gcs
+---
+# Enforced by GKE Dataplane V2 (enable_dataplane_v2: true on site1_gke_cluster).
+# Restricts ingress on port 8443 strictly to FTS3, Rucio clients, and Rucio daemons
+# within the Rucio namespace. For multi-tenant clusters, layer mTLS or WebDAV auth on top.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: site2-gcs-gateway-allow-rucio
+  namespace: ${namespace}
+spec:
+  podSelector:
+    matchLabels:
+      app: site2-gcs
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: fts
+        - podSelector:
+            matchLabels:
+              app: rucio-client
+        - podSelector:
+            matchLabels:
+              app-group: rucio-daemons
+      ports:
+        - protocol: TCP
+          port: 8443

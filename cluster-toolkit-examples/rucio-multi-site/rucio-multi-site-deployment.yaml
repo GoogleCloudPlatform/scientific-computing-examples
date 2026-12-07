@@ -1,0 +1,51 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+ai_assisted: true
+
+vars:
+  # Unique deployment name (<= 20 chars; used as prefix for networks, cluster, SAs, and bucket).
+  deployment_name: rucio-demo
+
+  # --- Site 1 (Project 1): GKE control plane, FTS3, and Site 1 XRootD/POSIX RSE ---
+  site1_project_id: <site1-project-id>
+  site1_region: us-central1
+  site1_zone: us-central1-a
+  # CIDR allowed to reach the Site 1 GKE API server (e.g. <your-public-ip>/32).
+  site1_authorized_cidr: <your-public-ip>/32
+
+  # --- Site 2 (Project 2): GCS bucket RSE ---
+  site2_project_id: <site2-project-id>
+  site2_region: us-east1
+
+  # --- Rucio credentials (required; use URL/YAML-safe chars such as [A-Za-z0-9_-]) ---
+  rucio_db_password: <strong-db-password>
+  rucio_admin_password: <strong-admin-password>
+
+  # Optional overrides (defaults shown):
+  # site1_gcp_public_cidrs_access_enabled: false
+  # site1_gke_version_prefix: "1.35."
+  # site1_system_node_pool_machine_type: e2-standard-4
+  # site1_system_node_pool_disk_size_gb: 100
+  # site1_system_node_pool_min_nodes: 2
+  # site1_system_node_pool_max_nodes: 4
+  # site1_k8s_storage_class: standard-rwo
+  # site1_storage_size: 50Gi
+  # site2_bucket_storage_class: STANDARD
+  # site2_bucket_force_destroy: true
+  # site2_gateway_cache_size: 10Gi
+  # rucio_namespace: rucio
+  # rucio_service_type: ClusterIP
+  # rucio_webui_nextauth_url: "https://localhost:8443"
+  # rucio_admin_username: admin

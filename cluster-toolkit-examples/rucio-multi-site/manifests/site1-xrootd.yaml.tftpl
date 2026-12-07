@@ -1,0 +1,173 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: site1-xrootd-pvc
+  namespace: ${namespace}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: "${storage_class}"
+  resources:
+    requests:
+      storage: "${site1_storage_size}"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site1-xrootd-config
+  namespace: ${namespace}
+data:
+  # Dual-protocol XRootD configuration:
+  #  - Native XRootD (root://xrd1:1094//rucio) for LAN/WAN HPC clients
+  #  - HTTPS/WebDAV + HTTP-TPC (davs://xrd1:1094//rucio) so Rucio + FTS3 can
+  #    transfer bidirectionally with Site 2's GCS RSE (davs:// or https://).
+  xrdrucio.cfg: |
+    all.export /rucio
+    xrootd.seclib /usr/lib64/libXrdSec.so
+    sec.protocol /usr/lib64 gsi -dlgpxy:1 -exppxy:=creds
+    xrootd.chksum adler32 /usr/local/bin/xrdadler32.sh
+    ofs.tpc autorm fcreds gsi =X509_USER_PROXY pgm /usr/bin/xrdcp --server
+
+    # TLS and HTTP/WebDAV protocol handler on port 1094
+    xrd.tls /etc/grid-security/xrd/xrdcert.pem /etc/grid-security/xrd/xrdkey.pem
+    xrd.tlsca certdir /etc/grid-security/certificates
+    xrd.protocol http:1094 /usr/lib64/libXrdHttp.so
+    http.cadir /etc/grid-security/certificates
+    http.cafile /etc/pki/tls/certs/ca-bundle.crt
+    http.cert /etc/grid-security/xrd/xrdcert.pem
+    http.key /etc/grid-security/xrd/xrdkey.pem
+    http.exthandler xrdtpc libXrdHttpTPC.so
+    http.listingdeny no
+    http.desthttps yes
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: site1-xrootd
+  namespace: ${namespace}
+  labels:
+    app: xrd1
+    rucio-site: site1-xrootd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: xrd1
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: xrd1
+        rucio-site: site1-xrootd
+    spec:
+      initContainers:
+        # Newly provisioned Persistent Disks are owned by root:root; ensure xrootd can write /rucio.
+        - name: fix-rucio-permissions
+          image: rucio/test-xrootd:${rucio_test_image_tag}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              chown -R xrootd:xrootd /rucio
+              chmod 0775 /rucio
+          volumeMounts:
+            - name: posix-data
+              mountPath: /rucio
+      containers:
+        - name: xrd1
+          image: rucio/test-xrootd:${rucio_test_image_tag}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              cp /tmp/xrdrucio.cfg /etc/xrootd/xrdrucio.cfg
+              exec /docker-entrypoint.sh
+          env:
+            - name: XRDPORT
+              value: "1094"
+          ports:
+            - name: xrootd
+              containerPort: 1094
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 1094
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: posix-data
+              mountPath: /rucio
+            - name: xrootd-config
+              mountPath: /tmp/xrdrucio.cfg
+              subPath: xrdrucio.cfg
+              readOnly: true
+            - name: hostcert
+              mountPath: /tmp/xrdcert.pem
+              subPath: tls.crt
+              readOnly: true
+            - name: hostcert
+              mountPath: /tmp/xrdkey.pem
+              subPath: tls.key
+              readOnly: true
+            - name: ca-cert
+              mountPath: /etc/grid-security/certificates/8cb4c2b6.0
+              subPath: 8cb4c2b6.0
+              readOnly: true
+            - name: ca-cert
+              mountPath: /etc/grid-security/certificates/d031e35c.0
+              subPath: d031e35c.0
+              readOnly: true
+      volumes:
+        - name: posix-data
+          persistentVolumeClaim:
+            claimName: site1-xrootd-pvc
+        - name: xrootd-config
+          configMap:
+            name: site1-xrootd-config
+        - name: hostcert
+          secret:
+            secretName: hostcert-xrd1
+            defaultMode: 0600
+        - name: ca-cert
+          secret:
+            secretName: ca-cert
+            defaultMode: 0644
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: xrd1
+  namespace: ${namespace}
+  labels:
+    app: xrd1
+    rucio-site: site1-xrootd
+spec:
+  type: ClusterIP
+  ports:
+    - name: xrootd
+      port: 1094
+      targetPort: 1094
+      protocol: TCP
+  selector:
+    app: xrd1

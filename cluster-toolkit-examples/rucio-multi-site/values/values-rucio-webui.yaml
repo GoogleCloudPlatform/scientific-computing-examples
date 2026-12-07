@@ -1,0 +1,74 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+replicaCount: 1
+
+useDeprecatedImplicitSecrets: false
+useSSL: true
+tlsSecretName: hostcert-webui
+
+image:
+  repository: rucio/rucio-webui
+  pullPolicy: IfNotPresent
+
+service:
+  port: 443
+  targetPort: 443
+  protocol: TCP
+  name: https
+  # Keep false so the chart omits allocateLoadBalancerNodePorts (its default is true,
+  # which Kubernetes rejects when rucio_service_type is ClusterIP).
+  allocateLoadBalancerNodePorts: false
+
+ingress:
+  enabled: false
+
+secretMounts:
+  - volumeName: ca-cert-file
+    secretFullName: ca-cert
+    mountPath: /etc/grid-security/ca.pem
+    subPath: ca.pem
+
+additionalEnvs:
+  - name: NODE_EXTRA_CA_CERTS
+    value: /etc/grid-security/ca.pem
+
+config:
+  webui:
+    rucio_host: "https://server-rucio-server"
+    rucio_auth_host: "https://server-rucio-server"
+    hostname: "webui-rucio-webui"
+    # nextauth_url is injected from vars.rucio_webui_nextauth_url in rucio-multi-site.yaml.
+    server_ca_bundle: "/etc/grid-security/ca.pem"
+    project_url: "https://rucio.cern.ch"
+    enable_userpass_login: "True"
+    rule_activity: "User Subscriptions"
+    multivo_enabled: "False"
+    vo_list: "def"
+    vo_default: "def"
+    oidc_enabled: "False"
+    oidc_providers: ""
+  vo:
+    def:
+      name: "default"
+      oidc_enabled: "False"
+      oidc_providers: ""
+
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+  limits:
+    cpu: "2000m"
+    memory: "4Gi"

@@ -1,0 +1,214 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fts-config
+  namespace: ${namespace}
+data:
+  fts3restconfig: |
+    SiteName=GCP_CLUSTER_TOOLKIT
+    AuthorizedVO=*
+
+    DbType=mysql
+    DbUserName=fts
+    DbPassword=fts
+    DbConnectString=ftsdb/fts
+
+    ValidateAccessTokenOffline=True
+    JWKCacheSeconds=86400
+    TokenRefreshDaemonIntervalInSeconds=600
+
+    Alias=rucio/fts
+    MonitoringMessaging=false
+    OAuth2 = True
+
+    [sqlalchemy]
+    pool_timeout=10
+    pool_size=10
+
+    [roles]
+    # Demo-only role mapping for this closed cluster CA: grants config access so bootstrap-sites.sh
+    # can configure SE / cloud_storage settings with the cluster hostcert. Restrict in production.
+    Public = all:transfer;all:config;all:datamanagement
+    lcgadmin = all:config
+
+    [loggers]
+    keys = root, routes, fts3rest, sqlalchemy
+
+    [handlers]
+    keys = console, log_file
+
+    [formatters]
+    keys = generic
+
+    [logger_root]
+    level = INFO
+    handlers = log_file
+
+    [logger_routes]
+    level = INFO
+    handlers =
+    qualname = routes.middleware
+
+    [logger_fts3rest]
+    level = INFO
+    handlers =
+    qualname = fts3rest
+
+    [logger_sqlalchemy]
+    level = WARN
+    handlers =
+    qualname = sqlalchemy.engine
+
+    [handler_console]
+    class = StreamHandler
+    args = (sys.stderr,)
+    level = NOTSET
+    formatter = generic
+
+    [handler_log_file]
+    class = logging.FileHandler
+    args = ('/var/log/fts3rest/fts3rest.log', 'a')
+    level = NOTSET
+    formatter = generic
+
+    [formatter_generic]
+    format = %(asctime)s,%(msecs)03d %(levelname)-5.5s [%(module)s] %(message)s
+    datefmt = %H:%M:%S
+  http_plugin.conf: |
+    [HTTP PLUGIN]
+    ENABLE_STREAM_COPY=true
+    ENABLE_FALLBACK_TPC_COPY=true
+    DEFAULT_COPY_MODE=pull
+    INSECURE=false
+    KEEP_ALIVE=true
+    SSL_CHECK=true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fts-server
+  namespace: ${namespace}
+  labels:
+    app: fts
+    tier: server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fts
+      tier: server
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: fts
+        tier: server
+    spec:
+      initContainers:
+        - name: wait-for-ftsdb
+          image: mysql:8.3
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until mysqladmin ping -h ftsdb -P 3306 -u fts -pfts --silent; do
+                echo "Waiting for ftsdb..."
+                sleep 3
+              done
+      containers:
+        - name: fts-server
+          image: rucio/test-fts:${rucio_test_image_tag}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: ftsapi
+              containerPort: 8446
+              protocol: TCP
+            - name: ftsmon
+              containerPort: 8449
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 8446
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: fts-cert
+              mountPath: /etc/grid-security/hostcert.pem
+              subPath: tls.crt
+              readOnly: true
+            - name: fts-cert
+              mountPath: /etc/grid-security/hostkey.pem
+              subPath: tls.key
+              readOnly: true
+            - name: ca-cert
+              mountPath: /etc/grid-security/certificates/8cb4c2b6.0
+              subPath: 8cb4c2b6.0
+              readOnly: true
+            - name: ca-cert
+              mountPath: /etc/grid-security/certificates/d031e35c.0
+              subPath: d031e35c.0
+              readOnly: true
+            - name: fts-config
+              mountPath: /etc/fts3/fts3restconfig
+              subPath: fts3restconfig
+              readOnly: true
+            - name: fts-config
+              mountPath: /etc/gfal2.d/http_plugin.conf
+              subPath: http_plugin.conf
+              readOnly: true
+      volumes:
+        - name: fts-cert
+          secret:
+            secretName: hostcert-fts
+            defaultMode: 0600
+        - name: ca-cert
+          secret:
+            secretName: ca-cert
+            defaultMode: 0644
+        - name: fts-config
+          configMap:
+            name: fts-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fts
+  namespace: ${namespace}
+  labels:
+    app: fts
+spec:
+  type: ClusterIP
+  ports:
+    - name: ftsapi
+      port: 8446
+      targetPort: 8446
+      protocol: TCP
+    - name: ftsmon
+      port: 8449
+      targetPort: 8449
+      protocol: TCP
+  selector:
+    app: fts
+    tier: server

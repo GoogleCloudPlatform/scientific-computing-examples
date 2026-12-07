@@ -1,0 +1,101 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ftsdb-pvc
+  namespace: ${namespace}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: "${storage_class}"
+  resources:
+    requests:
+      storage: "${ftsdb_storage_size}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fts-mysql
+  namespace: ${namespace}
+  labels:
+    app: fts
+    tier: mysql
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fts
+      tier: mysql
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: fts
+        tier: mysql
+    spec:
+      containers:
+        - name: fts-mysql
+          image: mysql:8.3
+          env:
+            # Matches default credentials in rucio/test-fts (/etc/fts3/fts3config)
+            - name: MYSQL_USER
+              value: fts
+            - name: MYSQL_PASSWORD
+              value: fts
+            - name: MYSQL_ROOT_PASSWORD
+              value: fts
+            - name: MYSQL_DATABASE
+              value: fts
+          ports:
+            - name: mysql
+              containerPort: 3306
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command: ["mysqladmin", "ping", "-h", "localhost", "-u", "fts", "-pfts"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: mysql-data
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: mysql-data
+          persistentVolumeClaim:
+            claimName: ftsdb-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ftsdb
+  namespace: ${namespace}
+  labels:
+    app: ftsdb
+spec:
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+      protocol: TCP
+  selector:
+    app: fts
+    tier: mysql

@@ -1,0 +1,373 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+blueprint_name: rucio-multi-site
+ai_assisted: true
+
+vars:
+  # Unique name for this Cluster Toolkit deployment (<= 20 chars; service account
+  # IDs are "<deployment_name>-gke-np-sa" and "<deployment_name>-site2-gcs", max 30 chars).
+  deployment_name: rucio-demo
+
+  # --- Site 1 (Project 1): GKE control plane, FTS3, and Site 1 XRootD/POSIX RSE ---
+  site1_project_id:  ## Set Site 1 GCP Project ID in deployment.yaml ##
+  site1_region: us-central1
+  site1_zone: us-central1-a
+  # CIDR block allowed to reach the Site 1 GKE Kubernetes API (e.g. <your-ip>/32).
+  site1_authorized_cidr:  ## Set authorized CIDR in deployment.yaml ##
+  site1_gcp_public_cidrs_access_enabled: false
+  site1_gke_version_prefix: "1.35."
+  site1_system_node_pool_machine_type: e2-standard-4
+  site1_system_node_pool_disk_size_gb: 100
+  site1_system_node_pool_min_nodes: 2
+  site1_system_node_pool_max_nodes: 4
+  site1_k8s_storage_class: standard-rwo
+  site1_storage_size: 50Gi
+
+  # Cluster Toolkit default provider/validator context (derived from Site 1).
+  project_id: $(vars.site1_project_id)
+  region: $(vars.site1_region)
+  zone: $(vars.site1_zone)
+
+  # --- Site 2 (Project 2): GCS bucket RSE ---
+  site2_project_id:  ## Set Site 2 GCP Project ID in deployment.yaml ##
+  # Defaults to a second region to exercise cross-project, cross-region transfers.
+  site2_region: us-east1
+  site2_bucket_storage_class: STANDARD
+  site2_bucket_force_destroy: true
+  # Ephemeral disk cache size limit for the Site 2 rclone WebDAV gateway.
+  site2_gateway_cache_size: 10Gi
+
+  # --- Rucio Control Plane & FTS3 settings (hosted on Site 1 GKE cluster) ---
+  rucio_namespace: rucio
+  rucio_image_tag: "release-41.5.3"
+  rucio_webui_image_tag: "release-41.1.1"
+  rucio_test_image_tag: "41.5.3"
+  rucio_helm_repo: https://rucio.github.io/helm-charts
+  rucio_server_chart_version: "41.0.1"
+  rucio_daemons_chart_version: "41.1.1"
+  rucio_webui_chart_version: "41.1.0"
+  # Service exposure type for rucio-server and rucio-webui ("ClusterIP" or "LoadBalancer").
+  # Defaults to ClusterIP to avoid exposing services publicly by default and to comply
+  # with org policies restricting external LoadBalancers.
+  rucio_service_type: ClusterIP
+  # Public/forwarded URL used by NextAuth in Rucio WebUI (matches `kubectl port-forward ... 8443:443`).
+  rucio_webui_nextauth_url: "https://localhost:8443"
+  # Rucio database and bootstrap admin credentials (required in deployment.yaml).
+  # Use URL- and YAML-safe characters (alphanumeric, '-', '_') for rucio_db_password.
+  rucio_db_password:  ## Set strong URL/YAML-safe DB password in deployment.yaml ##
+  rucio_db_schema: rucio
+  rucio_admin_username: admin
+  rucio_admin_password:  ## Set strong admin password in deployment.yaml ##
+  postgres_storage_size: 20Gi
+  ftsdb_storage_size: 10Gi
+
+deployment_groups:
+  # Group 1: Enable required GCP APIs in both Site 1 and Site 2 projects.
+  - group: site_apis
+    modules:
+      - id: site1_apis
+        source: community/modules/project/service-enablement
+        settings:
+          project_id: $(vars.site1_project_id)
+          gcp_service_list:
+            - compute.googleapis.com
+            - container.googleapis.com
+            - iam.googleapis.com
+            - storage.googleapis.com
+
+      - id: site2_apis
+        source: community/modules/project/service-enablement
+        settings:
+          project_id: $(vars.site2_project_id)
+          gcp_service_list:
+            - storage.googleapis.com
+
+  # Group 2: Site 1 (Project 1) — VPC, GKE node & Site 2 gateway SAs, and GKE cluster.
+  - group: site1
+    modules:
+      - id: site1_network
+        source: modules/network/vpc
+        settings:
+          project_id: $(vars.site1_project_id)
+          region: $(vars.site1_region)
+          subnetwork_name: $(vars.deployment_name)-site1-subnet
+          enable_cloud_router: true
+          enable_cloud_nat: true
+          ips_per_nat: 1
+          secondary_ranges_list:
+            - subnetwork_name: $(vars.deployment_name)-site1-subnet
+              ranges:
+                - range_name: pods
+                  ip_cidr_range: 10.4.0.0/14
+                - range_name: services
+                  ip_cidr_range: 10.0.32.0/20
+
+      - id: site1_node_pool_service_account
+        source: modules/project/service-account
+        settings:
+          project_id: $(vars.site1_project_id)
+          name: gke-np-sa
+          grant_xpn_roles: false
+          project_roles:
+            - logging.logWriter
+            - monitoring.metricWriter
+            - monitoring.viewer
+            - stackdriver.resourceMetadata.writer
+            - storage.objectViewer
+            - artifactregistry.reader
+
+      - id: site1_gke_cluster
+        source: modules/scheduler/gke-cluster
+        use: [site1_network, site1_node_pool_service_account]
+        settings:
+          project_id: $(vars.site1_project_id)
+          region: $(vars.site1_region)
+          zone: $(vars.site1_zone)
+          version_prefix: $(vars.site1_gke_version_prefix)
+          release_channel: REGULAR
+          enable_dataplane_v2: true
+          enable_persistent_disk_csi: true
+          enable_dcgm_monitoring: false
+          enable_private_nodes: true
+          enable_private_endpoint: false
+          gcp_public_cidrs_access_enabled: $(vars.site1_gcp_public_cidrs_access_enabled)
+          master_authorized_networks:
+            - cidr_block: $(vars.site1_authorized_cidr)
+              display_name: deployment-runner
+          system_node_pool_machine_type: $(vars.site1_system_node_pool_machine_type)
+          system_node_pool_disk_type: pd-balanced
+          system_node_pool_disk_size_gb: $(vars.site1_system_node_pool_disk_size_gb)
+          system_node_pool_zones: [$(vars.site1_zone)]
+          system_node_pool_node_count:
+            total_min_nodes: $(vars.site1_system_node_pool_min_nodes)
+            total_max_nodes: $(vars.site1_system_node_pool_max_nodes)
+          system_node_pool_taints: []
+        outputs: [instructions, cluster_id]
+
+      # Least-privilege GSA created in Project 1 (same project as the GKE Workload Identity
+      # pool) and granted bucket-scoped roles/storage.objectUser on Project 2's GCS bucket.
+      - id: site2_gcs_service_account
+        source: modules/project/service-account
+        settings:
+          project_id: $(vars.site1_project_id)
+          name: site2-gcs
+          description: "Keyless Workload Identity service account for Site 2 GCS RSE gateway"
+          grant_xpn_roles: false
+          project_roles: []
+        outputs: [service_account_email]
+
+  # Group 3: Cross-project Site 2 integration — Project 1 Workload Identity binding
+  # (runs after Site 1 GKE creates the WI pool) and Project 2 GCS bucket RSE.
+  - group: site2
+    modules:
+      - id: site2_workload_identity
+        source: modules/project/workload_identity_binding
+        use: [site2_gcs_service_account]
+        settings:
+          project_id: $(vars.site1_project_id)
+          namespace: $(vars.rucio_namespace)
+          k8s_service_account_name: site2-gcs-gateway
+
+      - id: site2_gcs_bucket
+        source: modules/file-system/cloud-storage-bucket
+        settings:
+          project_id: $(vars.site2_project_id)
+          region: $(vars.site2_region)
+          name_prefix: site2-rse
+          storage_class: $(vars.site2_bucket_storage_class)
+          random_suffix: true
+          force_destroy: $(vars.site2_bucket_force_destroy)
+          uniform_bucket_level_access: true
+          object_users:
+            rucio_site2_sa: "serviceAccount:$(site2_gcs_service_account.service_account_email)"
+        outputs: [gcs_bucket_name]
+
+  # Group 4: Create the Rucio Kubernetes namespace, generate cluster-unique X.509 PKI, and deploy DBs.
+  - group: platform
+    modules:
+      - id: rucio_namespace
+        source: modules/management/kubernetes-namespace
+        use: [site1_gke_cluster]
+        settings:
+          namespace: $(vars.rucio_namespace)
+
+      - id: platform_bootstrap
+        source: modules/management/kubectl-apply
+        use: [site1_gke_cluster]
+        settings:
+          apply_manifests:
+            - name: rucio-pki-init
+              source: $(ghpc_stage("./manifests/pki-init.yaml.tftpl"))
+              namespace: $(rucio_namespace.namespace)
+              template_vars:
+                namespace: $(rucio_namespace.namespace)
+            - name: rucio-postgres
+              source: $(ghpc_stage("./manifests/postgres.yaml.tftpl"))
+              namespace: $(rucio_namespace.namespace)
+              template_vars:
+                namespace: $(rucio_namespace.namespace)
+                rucio_db_password: $(vars.rucio_db_password)
+                storage_class: $(vars.site1_k8s_storage_class)
+                postgres_storage_size: $(vars.postgres_storage_size)
+            - name: ftsdb
+              source: $(ghpc_stage("./manifests/ftsdb.yaml.tftpl"))
+              namespace: $(rucio_namespace.namespace)
+              template_vars:
+                namespace: $(rucio_namespace.namespace)
+                storage_class: $(vars.site1_k8s_storage_class)
+                ftsdb_storage_size: $(vars.ftsdb_storage_size)
+
+  # Group 5: Initialize the Rucio schema and start FTS3 + Site 1 XRootD + Site 2 GCS gateway.
+  - group: rucio_core
+    modules:
+      - id: rucio_core_services
+        source: modules/management/kubectl-apply
+        use: [site1_gke_cluster]
+        settings:
+          apply_manifests:
+            - name: rucio-db-init
+              source: $(ghpc_stage("./manifests/rucio-db-init.yaml.tftpl"))
+              namespace: $(vars.rucio_namespace)
+              template_vars:
+                namespace: $(vars.rucio_namespace)
+                rucio_image_tag: $(vars.rucio_image_tag)
+                rucio_db_schema: $(vars.rucio_db_schema)
+                rucio_admin_username: $(vars.rucio_admin_username)
+                rucio_admin_password: $(vars.rucio_admin_password)
+            - name: fts-server
+              source: $(ghpc_stage("./manifests/fts.yaml.tftpl"))
+              namespace: $(vars.rucio_namespace)
+              template_vars:
+                namespace: $(vars.rucio_namespace)
+                rucio_test_image_tag: $(vars.rucio_test_image_tag)
+
+      - id: site1_rse
+        source: modules/management/kubectl-apply
+        use: [site1_gke_cluster]
+        settings:
+          apply_manifests:
+            - name: site1-xrootd
+              source: $(ghpc_stage("./manifests/site1-xrootd.yaml.tftpl"))
+              namespace: $(vars.rucio_namespace)
+              template_vars:
+                namespace: $(vars.rucio_namespace)
+                rucio_test_image_tag: $(vars.rucio_test_image_tag)
+                storage_class: $(vars.site1_k8s_storage_class)
+                site1_storage_size: $(vars.site1_storage_size)
+
+      - id: site2_rse_gateway
+        source: modules/management/kubectl-apply
+        use: [site1_gke_cluster]
+        settings:
+          apply_manifests:
+            - name: site2-gcs-gateway
+              source: $(ghpc_stage("./manifests/site2-gcs-gateway.yaml.tftpl"))
+              namespace: $(vars.rucio_namespace)
+              template_vars:
+                namespace: $(vars.rucio_namespace)
+                site2_gcs_bucket: $(site2_gcs_bucket.gcs_bucket_name)
+                site2_sa_email: $(site2_gcs_service_account.service_account_email)
+                site2_gateway_cache_size: $(vars.site2_gateway_cache_size)
+
+  # Group 6: Install official Rucio Helm charts (server, daemons, WebUI) and the interactive client.
+  - group: rucio_services
+    modules:
+      - id: rucio_server
+        source: community/modules/management/direct-helm-install
+        use: [site1_gke_cluster]
+        settings:
+          release_name: server
+          namespace: $(vars.rucio_namespace)
+          create_namespace: false
+          chart_repository: $(vars.rucio_helm_repo)
+          chart_name: rucio-server
+          chart_version: $(vars.rucio_server_chart_version)
+          timeout: 600
+          wait: true
+          values_yaml:
+            - $(ghpc_stage("./values/values-rucio-server.yaml"))
+            - |
+              image:
+                tag: "$(vars.rucio_image_tag)"
+              service:
+                type: "$(vars.rucio_service_type)"
+              config:
+                database:
+                  default: "postgresql+psycopg://rucio:$(vars.rucio_db_password)@rucio-postgres:5432/rucio"
+                  schema: "$(vars.rucio_db_schema)"
+
+      - id: rucio_daemons
+        source: community/modules/management/direct-helm-install
+        use: [site1_gke_cluster]
+        settings:
+          release_name: daemons
+          namespace: $(vars.rucio_namespace)
+          create_namespace: false
+          chart_repository: $(vars.rucio_helm_repo)
+          chart_name: rucio-daemons
+          chart_version: $(vars.rucio_daemons_chart_version)
+          dependencies: [$(rucio_server.release_completion_id)]
+          timeout: 600
+          wait: true
+          wait_for_jobs: true
+          values_yaml:
+            - $(ghpc_stage("./values/values-rucio-daemons.yaml"))
+            - |
+              kubeVersionOverride: "$(vars.site1_gke_version_prefix)0"
+              image:
+                tag: "$(vars.rucio_image_tag)"
+              config:
+                database:
+                  default: "postgresql+psycopg://rucio:$(vars.rucio_db_password)@rucio-postgres:5432/rucio"
+                  schema: "$(vars.rucio_db_schema)"
+
+      - id: rucio_webui
+        source: community/modules/management/direct-helm-install
+        use: [site1_gke_cluster]
+        settings:
+          release_name: webui
+          namespace: $(vars.rucio_namespace)
+          create_namespace: false
+          chart_repository: $(vars.rucio_helm_repo)
+          chart_name: rucio-webui
+          chart_version: $(vars.rucio_webui_chart_version)
+          dependencies: [$(rucio_server.release_completion_id)]
+          timeout: 600
+          wait: true
+          values_yaml:
+            - $(ghpc_stage("./values/values-rucio-webui.yaml"))
+            - |
+              image:
+                tag: "$(vars.rucio_webui_image_tag)"
+              service:
+                type: "$(vars.rucio_service_type)"
+              config:
+                webui:
+                  nextauth_url: "$(vars.rucio_webui_nextauth_url)"
+
+      - id: rucio_client
+        source: modules/management/kubectl-apply
+        use: [site1_gke_cluster]
+        settings:
+          apply_manifests:
+            - name: rucio-client
+              source: $(ghpc_stage("./manifests/rucio-client.yaml.tftpl"))
+              namespace: $(vars.rucio_namespace)
+              template_vars:
+                namespace: $(vars.rucio_namespace)
+                rucio_image_tag: $(vars.rucio_image_tag)
+                site2_gcs_bucket: $(site2_gcs_bucket.gcs_bucket_name)
+                site2_project_id: $(vars.site2_project_id)
+                site2_region: $(vars.site2_region)

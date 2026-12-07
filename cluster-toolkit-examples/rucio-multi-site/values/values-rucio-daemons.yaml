@@ -1,0 +1,236 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+# Note: kubeVersionOverride is injected dynamically from vars.site1_gke_version_prefix
+# in rucio-multi-site.yaml so Helm's semverCompare handles GKE prerelease suffixes
+# (e.g. v1.35.9-gke.1673000) without falling back to batch/v1beta1 CronJobs.
+
+abacusAccountCount: 1
+abacusRseCount: 1
+conveyorTransferSubmitterCount: 1
+conveyorPollerCount: 1
+conveyorFinisherCount: 1
+hermesCount: 0
+judgeCleanerCount: 1
+judgeEvaluatorCount: 1
+judgeInjectorCount: 1
+judgeRepairerCount: 1
+undertakerCount: 1
+reaperCount: 1
+
+image:
+  repository: rucio/rucio-daemons
+  pullPolicy: IfNotPresent
+
+useDeprecatedImplicitSecrets: false
+
+secretMounts:
+  - volumeName: grid-security-ca-pem
+    secretFullName: ca-cert
+    mountPath: /etc/grid-security/certificates/rucio_ca.pem
+    subPath: rucio_ca.pem
+  - volumeName: grid-security-ca
+    secretFullName: ca-cert
+    mountPath: /etc/grid-security/certificates/8cb4c2b6.0
+    subPath: 8cb4c2b6.0
+  - volumeName: grid-security-ca-old
+    secretFullName: ca-cert
+    mountPath: /etc/grid-security/certificates/d031e35c.0
+    subPath: d031e35c.0
+  - volumeName: rse-accounts
+    secretFullName: rucio-rse-accounts
+    mountPath: /opt/rucio/etc/rse-accounts.cfg
+    subPath: rse-accounts.cfg
+
+abacusAccount:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+abacusRse:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+reaper:
+  greedy: 1
+  threads: 1
+  sleepTime: 60
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+  # Mount x509up as a directory (no subPath) so kubelet automatically updates
+  # /opt/proxy/x509up whenever ftsRenewal refreshes the X.509 proxy Secret.
+  extraSecretMounts:
+    - secretFullName: x509up
+      mountPath: /opt/proxy
+  additionalEnvs:
+    - name: X509_USER_PROXY
+      value: /opt/proxy/x509up
+
+undertaker:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+conveyorTransferSubmitter:
+  threads: 1
+  sleepTime: 10
+  activities: "'Express' 'Functional Test' 'User Subscriptions' 'default'"
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  extraSecretMounts:
+    - secretFullName: x509up
+      mountPath: /opt/proxy
+  config:
+    conveyor:
+      usercert: "/opt/proxy/x509up"
+
+conveyorPoller:
+  threads: 1
+  sleepTime: 10
+  olderThan: 0
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  extraSecretMounts:
+    - secretFullName: x509up
+      mountPath: /opt/proxy
+  config:
+    conveyor:
+      usercert: "/opt/proxy/x509up"
+
+conveyorFinisher:
+  threads: 1
+  sleepTime: 10
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+judgeCleaner:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+judgeEvaluator:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+judgeRepairer:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+judgeInjector:
+  threads: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+ftsRenewal:
+  enabled: 1
+  image:
+    repository: rucio/fts-cron
+    tag: "41.5.3-java"
+    pullPolicy: IfNotPresent
+  script: "tutorial"
+  vos:
+    - vo: "tutorial"
+      voms: "tutorial"
+  servers: "https://fts:8446"
+  additionalEnvs:
+    - name: "FETCH_CRL"
+      value: "False"
+    - name: "RUCIO_PROXY_SECRETS"
+      value: "x509up"
+  secretMounts:
+    - volumeName: rucio-cert
+      secretFullName: hostcert-rucio
+      mountPath: /opt/rucio/certs/usercert.pem
+      subPath: tls.crt
+    - volumeName: rucio-key
+      secretFullName: hostcert-rucio
+      mountPath: /opt/rucio/keys/userkey.pem
+      subPath: tls.key
+      defaultMode: 0600
+    - volumeName: grid-security-ca
+      secretFullName: ca-cert
+      mountPath: /etc/grid-security/certificates/rucio_ca.pem
+      subPath: rucio_ca.pem
+
+config:
+  common:
+    loglevel: "INFO"
+  conveyor:
+    scheme: "gsiftp,root,https,davs,s3s"
+    transfertool: "fts3"
+    ftshosts: "https://fts:8446"
+    cacert: "/etc/grid-security/certificates/8cb4c2b6.0"
+    usercert: "/opt/proxy/x509up"
+  policy:
+    permission: "generic"
+    schema: "generic"
+    lfn2pfn_algorithm_default: "hash"

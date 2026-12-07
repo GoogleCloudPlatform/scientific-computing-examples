@@ -57,6 +57,7 @@ Here is a curated list of examples from different domains:
   - [H4D Slurm Cluster with NetApp Volumes](cluster-toolkit-examples/h4d-GCNV-slurm-example/README.md)
   - [GKE H4D Cluster with Dynamic Workload Scheduler (DWS)](cluster-toolkit-examples/h4d-dws-gke-example/README.md)
   - [H4D Slurm Cluster with Lustre and Chrome Remote Desktop](cluster-toolkit-examples/h4d-lustre-slurm-crd-example/README.md)
+  - [Rucio Multi-Site Scientific Data Management (XRootD/GKE & GCS across 2 Projects)](cluster-toolkit-examples/rucio-multi-site/README.md)
 - **Custom Workbenches:**
   - [Creating Custom VertexAI Workbench Instances for Scientific Machine Learning](custom-workbenches/README.md)
 - **EDA:**

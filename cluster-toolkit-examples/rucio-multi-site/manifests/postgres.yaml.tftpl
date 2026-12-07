@@ -1,0 +1,102 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rucio-postgres-auth
+  namespace: ${namespace}
+type: Opaque
+stringData:
+  POSTGRES_USER: rucio
+  POSTGRES_PASSWORD: ${jsonencode(rucio_db_password)}
+  POSTGRES_DB: rucio
+  RUCIO_DB_URI: ${jsonencode("postgresql+psycopg://rucio:${urlencode(rucio_db_password)}@rucio-postgres:5432/rucio")}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rucio-postgres
+  namespace: ${namespace}
+  labels:
+    app: rucio-postgres
+spec:
+  serviceName: rucio-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rucio-postgres
+  template:
+    metadata:
+      labels:
+        app: rucio-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - name: postgresql
+              containerPort: 5432
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: rucio-postgres-auth
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "rucio", "-d", "rucio"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "rucio", "-d", "rucio"]
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: "${storage_class}"
+        resources:
+          requests:
+            storage: "${postgres_storage_size}"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rucio-postgres
+  namespace: ${namespace}
+  labels:
+    app: rucio-postgres
+spec:
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+  selector:
+    app: rucio-postgres
